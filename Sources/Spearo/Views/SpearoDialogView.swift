@@ -340,7 +340,7 @@ struct SlotRow: View {
     @ViewBuilder
     private var appIconView: some View {
         if let slot = slot {
-            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: slot.bundleIdentifier) {
+            if let url = slot.applicationURL {
                 let icon = NSWorkspace.shared.icon(forFile: url.path)
                 Image(nsImage: icon)
                     .resizable()

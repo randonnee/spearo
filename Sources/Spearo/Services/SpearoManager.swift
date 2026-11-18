@@ -34,15 +34,24 @@ class SpearoManager: ObservableObject {
         guard let slot = slots[index] else { return }
 
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: slot.bundleIdentifier)
-        if let app = apps.first {
+        guard let url = slot.applicationURL else {
+            print("Cannot find app: \(slot.name)")
+            return
+        }
+        if slot.applicationPath != url.path {
+            slots[index]?.applicationPath = url.path
+            save()
+        }
+        if let app = apps.first(where: { $0.bundleURL?.standardizedFileURL.path == url.path }) {
             app.unhide()
             app.activate()
         } else {
-            // App not running — launch it
-            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: slot.bundleIdentifier) {
-                NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
-            } else {
-                print("Cannot find app: \(slot.name)")
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.createsNewApplicationInstance = !apps.isEmpty
+            NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, error in
+                if let error {
+                    print("Cannot launch \(slot.name): \(error.localizedDescription)")
+                }
             }
         }
     }
@@ -57,11 +66,12 @@ class SpearoManager: ObservableObject {
         }
 
         let name = frontApp.localizedName ?? bundleId
-        let newSlot = SpearoSlot(bundleIdentifier: bundleId, name: name)
+        let newSlot = SpearoSlot(bundleIdentifier: bundleId, name: name, applicationPath: frontApp.bundleURL?.standardizedFileURL.path)
 
-        // If already in a slot, don't duplicate
-        if slots.contains(where: { $0?.bundleIdentifier == bundleId }) {
-            print("\(name) is already in a slot")
+        if let index = slots.firstIndex(where: { $0?.bundleIdentifier == bundleId }) {
+            slots[index] = newSlot
+            save()
+            print("Updated \(name) in F\(index + 1)")
             return
         }
 

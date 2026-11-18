@@ -14,6 +14,10 @@ let package = Package(
                 .copy("Resources/spear-tip.svg"),
                 .copy("Resources/AppIcon.icns")
             ]
+        ),
+        .testTarget(
+            name: "SpearoTests",
+            dependencies: ["Spearo"]
         )
     ]
 )
