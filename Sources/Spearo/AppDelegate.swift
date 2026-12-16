@@ -25,6 +25,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         setupMenuBar()
         setupHotkeys()
+        VimModeController.shared.start()
 
         // Re-register the dialog hotkey when settings change
         hotkeySettings.onChange = { [weak self] in
@@ -130,6 +131,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         spearoWindowController = makeDialogController()
     }
 
+    @objc private func toggleVimMode() {
+        VimModeController.shared.isEnabled.toggle()
+    }
+
+    @objc private func toggleVimModeForApp(_ sender: NSMenuItem) {
+        guard let bundleID = sender.representedObject as? String else { return }
+        let vim = VimModeController.shared
+        vim.setExcluded(bundleID, !vim.isExcluded(bundleID))
+    }
+
     @objc private func openSettings() {
         if let controller = settingsWindowController {
             controller.showWindow(nil)
@@ -190,6 +201,27 @@ extension AppDelegate: NSMenuDelegate {
             let hotkeyLabel = hotkeySettings.slotLabel(i)
             let item = NSMenuItem(title: "\(hotkeyLabel): \(appLabel)", action: nil, keyEquivalent: "")
             menu.addItem(item)
+        }
+
+        menu.addItem(NSMenuItem.separator())
+
+        let vim = VimModeController.shared
+        let vimItem = NSMenuItem(title: "Vim Mode in Text Fields", action: #selector(toggleVimMode), keyEquivalent: "")
+        vimItem.target = self
+        vimItem.state = vim.isEnabled ? .on : .off
+        menu.addItem(vimItem)
+
+        // The status menu doesn't activate Spearo, so the frontmost app is still the one the user was in.
+        if vim.isEnabled,
+           let app = NSWorkspace.shared.frontmostApplication,
+           app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+           let bundleID = app.bundleIdentifier {
+            let name = app.localizedName ?? bundleID
+            let title = vim.isExcluded(bundleID) ? "Enable Vim Mode in \(name)" : "Disable Vim Mode in \(name)"
+            let appItem = NSMenuItem(title: title, action: #selector(toggleVimModeForApp(_:)), keyEquivalent: "")
+            appItem.target = self
+            appItem.representedObject = bundleID
+            menu.addItem(appItem)
         }
 
         menu.addItem(NSMenuItem.separator())

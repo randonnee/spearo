@@ -295,6 +295,16 @@ class HotkeySettings: ObservableObject {
         }
     }
 
+    /// Whether a key press is one of Spearo's own hotkeys (so other key handling leaves it alone).
+    func isRegisteredHotkey(keyCode: UInt32, modifiers: UInt32) -> Bool {
+        if keyCode == self.keyCode && modifiers == self.modifiers { return true }
+        if keyCode == addAppKeyCode && modifiers == addAppModifiers { return true }
+        return (0..<12).contains { index in
+            guard let binding = bindingForSlot(index) else { return false }
+            return binding.keyCode == keyCode && binding.modifiers == modifiers
+        }
+    }
+
     /// Short label for the slot badge in the dialog (e.g. "F1", "Ctrl+1", "Opt+A")
     func slotLabel(_ index: Int) -> String {
         if slotMode == .modifierNumber, let binding = bindingForSlot(index) {

@@ -4,6 +4,7 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var settings: HotkeySettings
     @StateObject private var launchAtLogin = LaunchAtLoginManager.shared
+    @ObservedObject private var vim = VimModeController.shared
     @State private var isRecordingDialog = false
     @State private var isRecordingAddApp = false
     @State private var isRecordingModifier = false
@@ -56,6 +57,23 @@ struct SettingsView: View {
             if launchAtLogin.requiresApproval || launchAtLogin.errorMessage != nil {
                 Spacer().frame(height: 4)
                 startupStatusRow
+            }
+
+            Spacer().frame(height: 6)
+
+            settingsRow(label: "Vim Mode in Text Fields") {
+                Toggle("", isOn: $vim.isEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+
+            if vim.isEnabled {
+                if !vim.hasAccessibilityPermission {
+                    Spacer().frame(height: 4)
+                    vimPermissionRow
+                }
+                Spacer().frame(height: 6)
+                vimExclusionsSection
             }
 
             Spacer().frame(height: 6)
@@ -176,6 +194,68 @@ struct SettingsView: View {
                 .fill(Color(nsColor: .controlBackgroundColor).opacity(0.8))
         )
         .frame(maxWidth: .infinity)
+    }
+
+    // MARK: - Vim mode
+
+    private var vimPermissionRow: some View {
+        HStack {
+            Text("Vim mode needs Accessibility access.")
+                .font(.system(size: 11))
+                .foregroundColor(Color(nsColor: .secondaryLabelColor))
+            Spacer()
+            Button("Open Settings") { vim.openAccessibilitySettings() }
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 24)
+    }
+
+    private var vimExclusionsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Vim Mode Off In")
+                    .font(.system(size: 13))
+                    .foregroundColor(Color(nsColor: .secondaryLabelColor))
+                Spacer()
+                Button("Add App…") { vim.chooseAppToExclude() }
+                    .controlSize(.small)
+            }
+
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(vim.excludedBundleIDs, id: \.self) { bundleID in
+                        HStack {
+                            Text(VimModeController.displayName(for: bundleID))
+                                .font(.system(size: 12))
+                                .lineLimit(1)
+                            Spacer()
+                            Button {
+                                vim.setExcluded(bundleID, false)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(Color(nsColor: .tertiaryLabelColor))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+            .frame(height: 96)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(Color(nsColor: .textBackgroundColor).opacity(0.6))
+            )
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.9))
+        )
+        .padding(.horizontal, 8)
     }
 
     private var startupStatusRow: some View {

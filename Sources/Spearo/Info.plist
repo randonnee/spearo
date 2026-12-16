@@ -23,6 +23,6 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSAccessibilityUsageDescription</key>
-    <string>Spearo needs Accessibility access to discover clickable elements on screen and to switch between applications.</string>
+    <string>Spearo needs Accessibility access to provide vim keybindings in text fields and to switch between applications.</string>
 </dict>
 </plist>
