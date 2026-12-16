@@ -63,6 +63,14 @@ class HotkeySettings: ObservableObject {
         didSet { saveAddApp() }
     }
 
+    // MARK: - Click hints hotkey
+
+    private let clickHintsKeyPrefix = "spearo.clickHintsHotkey"
+
+    @Published var clickHintsBinding: KeyBinding {
+        didSet { Self.save(clickHintsBinding, prefix: clickHintsKeyPrefix) }
+    }
+
     // MARK: - Slot hotkey mode
 
     private let slotModeKey = "spearo.slotHotkeyMode"
@@ -99,6 +107,9 @@ class HotkeySettings: ObservableObject {
 
     /// Called after slot hotkey configuration changes.
     var onSlotHotkeysChanged: (() -> Void)?
+
+    /// Called after the click hints hotkey is changed.
+    var onClickHintsChanged: (() -> Void)?
 
     /// Derive an ordered modifier list from a bitmask in canonical order.
     static func defaultOrder(for mods: UInt32) -> [UInt32] {
@@ -146,6 +157,12 @@ class HotkeySettings: ObservableObject {
         } else {
             addAppModifierOrder = Self.defaultOrder(for: loadedAddAppModifiers)
         }
+
+        // Click hints hotkey (Homerow's default)
+        clickHintsBinding = Self.loadBinding(
+            prefix: clickHintsKeyPrefix,
+            default: KeyBinding(keyCode: UInt32(kVK_Space), modifiers: UInt32(cmdKey | shiftKey))
+        )
 
         // Slot mode
         if let raw = defaults.string(forKey: slotModeKey),
@@ -220,6 +237,41 @@ class HotkeySettings: ObservableObject {
         defaults.set(Int(addAppKeyCode), forKey: addAppKeyCodeKey)
         defaults.set(Int(addAppModifiers), forKey: addAppModifiersKey)
         defaults.set(addAppModifierOrder.map { Int($0) }, forKey: addAppModifierOrderKey)
+    }
+
+    // MARK: - Click hints hotkey
+
+    func updateClickHints(keyCode: UInt32, modifiers: UInt32, order: [UInt32]? = nil) {
+        clickHintsBinding = KeyBinding(
+            keyCode: keyCode,
+            modifiers: modifiers,
+            modifierOrder: order ?? Self.defaultOrder(for: modifiers)
+        )
+        onClickHintsChanged?()
+    }
+
+    /// Reads a binding stored as `<prefix>.keyCode`, `.modifiers`, `.modifierOrder`.
+    private static func loadBinding(prefix: String, default fallback: KeyBinding) -> KeyBinding {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: "\(prefix).keyCode") != nil else {
+            var binding = fallback
+            binding.modifierOrder = defaultOrder(for: fallback.modifiers)
+            return binding
+        }
+        let modifiers = UInt32(defaults.integer(forKey: "\(prefix).modifiers"))
+        let order = (defaults.array(forKey: "\(prefix).modifierOrder") as? [Int])?.map { UInt32($0) }
+        return KeyBinding(
+            keyCode: UInt32(defaults.integer(forKey: "\(prefix).keyCode")),
+            modifiers: modifiers,
+            modifierOrder: order ?? defaultOrder(for: modifiers)
+        )
+    }
+
+    private static func save(_ binding: KeyBinding, prefix: String) {
+        let defaults = UserDefaults.standard
+        defaults.set(Int(binding.keyCode), forKey: "\(prefix).keyCode")
+        defaults.set(Int(binding.modifiers), forKey: "\(prefix).modifiers")
+        defaults.set((binding.modifierOrder ?? []).map { Int($0) }, forKey: "\(prefix).modifierOrder")
     }
 
     // MARK: - Slot hotkey settings
@@ -299,6 +351,7 @@ class HotkeySettings: ObservableObject {
     func isRegisteredHotkey(keyCode: UInt32, modifiers: UInt32) -> Bool {
         if keyCode == self.keyCode && modifiers == self.modifiers { return true }
         if keyCode == addAppKeyCode && modifiers == addAppModifiers { return true }
+        if keyCode == clickHintsBinding.keyCode && modifiers == clickHintsBinding.modifiers { return true }
         return (0..<12).contains { index in
             guard let binding = bindingForSlot(index) else { return false }
             return binding.keyCode == keyCode && binding.modifiers == modifiers

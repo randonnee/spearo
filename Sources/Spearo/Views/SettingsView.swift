@@ -7,11 +7,13 @@ struct SettingsView: View {
     @ObservedObject private var vim = VimModeController.shared
     @State private var isRecordingDialog = false
     @State private var isRecordingAddApp = false
+    @State private var isRecordingClickHints = false
     @State private var isRecordingModifier = false
     @State private var recordingSlotIndex: Int? = nil
 
     private var isAnyRecording: Bool {
-        isRecordingDialog || isRecordingAddApp || isRecordingModifier || recordingSlotIndex != nil
+        isRecordingDialog || isRecordingAddApp || isRecordingClickHints || isRecordingModifier
+            || recordingSlotIndex != nil
     }
 
     var body: some View {
@@ -45,6 +47,23 @@ struct SettingsView: View {
 
             Spacer().frame(height: 6)
 
+            settingsRow(label: "Click Hints") {
+                HotkeyRecorderButton(
+                    displayString: settings.clickHintsBinding.displayString,
+                    isRecording: $isRecordingClickHints,
+                    onRecord: { keyCode, modifiers, order in
+                        settings.updateClickHints(keyCode: keyCode, modifiers: modifiers, order: order)
+                    }
+                )
+            }
+
+            if !vim.hasAccessibilityPermission {
+                Spacer().frame(height: 4)
+                permissionRow
+            }
+
+            Spacer().frame(height: 6)
+
             settingsRow(label: "Start at Login") {
                 Toggle("", isOn: Binding(
                     get: { launchAtLogin.isEnabled },
@@ -68,10 +87,6 @@ struct SettingsView: View {
             }
 
             if vim.isEnabled {
-                if !vim.hasAccessibilityPermission {
-                    Spacer().frame(height: 4)
-                    vimPermissionRow
-                }
                 Spacer().frame(height: 6)
                 vimExclusionsSection
             }
@@ -105,9 +120,13 @@ struct SettingsView: View {
         }
         .background(Color.clear)
         .padding(.vertical, 8)
-        .onAppear { launchAtLogin.refreshStatus() }
+        .onAppear {
+            launchAtLogin.refreshStatus()
+            vim.refreshAccessibilityPermission()
+        }
         .onChange(of: isRecordingDialog) { HotkeyManager.setSuspended(isAnyRecording) }
         .onChange(of: isRecordingAddApp) { HotkeyManager.setSuspended(isAnyRecording) }
+        .onChange(of: isRecordingClickHints) { HotkeyManager.setSuspended(isAnyRecording) }
         .onChange(of: isRecordingModifier) { HotkeyManager.setSuspended(isAnyRecording) }
         .onChange(of: recordingSlotIndex) { HotkeyManager.setSuspended(isAnyRecording) }
         .onDisappear { HotkeyManager.setSuspended(false) }
@@ -198,9 +217,9 @@ struct SettingsView: View {
 
     // MARK: - Vim mode
 
-    private var vimPermissionRow: some View {
+    private var permissionRow: some View {
         HStack {
-            Text("Vim mode needs Accessibility access.")
+            Text("Click hints and vim mode need Accessibility access.")
                 .font(.system(size: 11))
                 .foregroundColor(Color(nsColor: .secondaryLabelColor))
             Spacer()

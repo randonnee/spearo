@@ -75,6 +75,36 @@ enum AXText {
         return "AXManualAccessibility \(manual.rawValue), AXEnhancedUserInterface \(enhanced.rawValue)"
     }
 
+    /// The visible descendants of a web area (`AXWebArea`) in document order, from a single call to
+    /// the search API VoiceOver uses. WebKit and Chromium both implement it and do the traversal and
+    /// visibility check in-process, which is far faster than walking the tree attribute by attribute.
+    /// Returns nil when the app doesn't support it.
+    static func visibleDescendants(of webArea: AXUIElement, limit: Int) -> [AXUIElement]? {
+        let criteria: [String: Any] = [
+            "AXSearchKey": "AXAnyTypeSearchKey",
+            "AXVisibleOnly": true,
+            "AXDirection": "AXDirectionNext",
+            "AXImmediateDescendantsOnly": false,
+            "AXResultsLimit": limit,
+        ]
+        // Searching a big page can take longer than the global timeout set for the event tap.
+        AXUIElementSetMessagingTimeout(webArea, 2)
+        var value: CFTypeRef?
+        let result = AXUIElementCopyParameterizedAttributeValue(
+            webArea,
+            "AXUIElementsForSearchPredicate" as CFString,
+            criteria as CFDictionary,
+            &value
+        )
+        guard result == .success else { return nil }
+        return value as? [AXUIElement]
+    }
+
+    /// Chromium-based apps and Firefox build web content's accessibility tree only once asked to.
+    static func needsWebAccessibilityEnabled(_ app: NSRunningApplication) -> Bool {
+        isChromiumBased(app) || (app.bundleIdentifier?.hasPrefix("org.mozilla.") ?? false)
+    }
+
     private static var chromiumBundles: [URL: Bool] = [:]
 
     /// Chrome, Edge, Brave, Electron apps... all ship a "<Name> Framework.framework".
@@ -170,6 +200,37 @@ enum AXText {
             return frame
         }
         return frame(element)
+    }
+}
+
+/// Posts mouse events, for clicking click-hint targets.
+enum SyntheticMouse {
+    enum Button {
+        case left, right
+    }
+
+    /// Moves the pointer, which also gives the app a chance to update hover state before a click.
+    static func move(to point: CGPoint) {
+        let source = CGEventSource(stateID: .hidSystemState)
+        CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)?
+            .post(tap: .cghidEventTap)
+    }
+
+    /// `point` is in global display coordinates (top-left origin), like Accessibility frames.
+    static func click(at point: CGPoint, button: Button, count: Int, flags: CGEventFlags) {
+        let source = CGEventSource(stateID: .hidSystemState)
+        let (down, up, cgButton): (CGEventType, CGEventType, CGMouseButton) = button == .left
+            ? (.leftMouseDown, .leftMouseUp, .left)
+            : (.rightMouseDown, .rightMouseUp, .right)
+        for clickState in 1...max(1, count) {
+            for type in [down, up] {
+                guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: cgButton) else { continue }
+                event.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
+                // Set explicitly: a source tracking the hardware state would add any modifier still held.
+                event.flags = flags
+                event.post(tap: .cghidEventTap)
+            }
+        }
     }
 }
 

@@ -211,6 +211,11 @@ final class VimModeController: ObservableObject {
         hasAccessibilityPermission = AXIsProcessTrustedWithOptions(options)
     }
 
+    /// Click hints need the permission too, and may be used with vim mode off (when nothing polls).
+    func refreshAccessibilityPermission() {
+        hasAccessibilityPermission = AXIsProcessTrusted()
+    }
+
     func openAccessibilitySettings() {
         promptForAccessibility()
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
@@ -286,7 +291,8 @@ final class VimModeController: ObservableObject {
 
     /// Returns true when the key was handled and must not reach the app.
     private func handleKeyDown(_ event: CGEvent) -> Bool {
-        guard isEnabled else { return false }
+        // Click hints own the keyboard while their labels are up (their tap may sit behind this one).
+        guard isEnabled, !HintModeController.shared.isActive else { return false }
         let keyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
         let flags = event.flags
 

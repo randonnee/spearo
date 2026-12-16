@@ -41,6 +41,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeySettings.onSlotHotkeysChanged = { [weak self] in
             self?.registerSlotHotkeys()
         }
+
+        hotkeySettings.onClickHintsChanged = { [weak self] in
+            self?.registerClickHintsHotkey()
+        }
     }
 
     private func setupMenuBar() {
@@ -73,6 +77,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Configurable dialog hotkey
         registerDialogHotkey()
+
+        registerClickHintsHotkey()
     }
 
     private func registerSlotHotkeys() {
@@ -113,6 +119,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func registerClickHintsHotkey() {
+        let binding = hotkeySettings.clickHintsBinding
+        hotkeyManager.register(name: "clickHints", keyCode: binding.keyCode, modifiers: binding.modifiers) {
+            HintModeController.shared.toggle()
+        }
+    }
+
     private func switchSlot(_ index: Int) {
         // Dismiss the dialog first so it doesn't fight for focus
         dismissDialog()
@@ -129,6 +142,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         spearoWindowController = makeDialogController()
+    }
+
+    @objc private func showClickHints() {
+        // Let the menu close first so it isn't labelled, and the app underneath has focus back.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            HintModeController.shared.toggle()
+        }
     }
 
     @objc private func toggleVimMode() {
@@ -192,6 +212,11 @@ extension AppDelegate: NSMenuDelegate {
         let dialogItem = NSMenuItem(title: dialogLabel, action: #selector(openSpearoDialog), keyEquivalent: "")
         dialogItem.target = self
         menu.addItem(dialogItem)
+
+        let hintsLabel = "Show Click Hints (\(hotkeySettings.clickHintsBinding.displayString))"
+        let hintsItem = NSMenuItem(title: hintsLabel, action: #selector(showClickHints), keyEquivalent: "")
+        hintsItem.target = self
+        menu.addItem(hintsItem)
 
         menu.addItem(NSMenuItem.separator())
 
