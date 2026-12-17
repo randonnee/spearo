@@ -370,7 +370,9 @@ final class VimModeController: ObservableObject {
             guard let char = NSEvent(cgEvent: event)?.charactersIgnoringModifiers?.lowercased().first else {
                 return .passThrough
             }
-            if "r[cnphj".contains(char) { return .key(.ctrl(char)) }
+            // Ctrl-U and Ctrl-W only do something while a search pattern is typed; elsewhere the
+            // engine drops them like any unknown key.
+            if "r[cnphjuw".contains(char) { return .key(.ctrl(char)) }
             // Other Ctrl+letter combos are Emacs-style edits in Cocoa (Ctrl-D deletes, Ctrl-K kills
             // the line); don't let them change text in normal mode.
             return char.isLetter ? .swallow : .passThrough

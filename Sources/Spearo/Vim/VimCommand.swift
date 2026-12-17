@@ -82,6 +82,9 @@ enum Motion: Equatable {
     case currentLineFirstNonBlank   // _
     case nextLineFirstNonBlank      // + and Enter
     case previousLineFirstNonBlank  // -
+    case search(String, forward: Bool)              // /pattern⏎ and ?pattern⏎ (an empty pattern reuses the last one)
+    case repeatSearch(reverse: Bool)                // n and N
+    case searchWord(forward: Bool, wholeWord: Bool) // * and # (whole word), g* and g#
 }
 
 enum TextObject: Equatable {
@@ -180,6 +183,20 @@ struct VimKeyStream {
 enum VimParser {
     static func parse(_ keys: [VimKey], visual: Bool) -> VimParseResult {
         visual ? parseVisual(keys) : parseNormal(keys)
+    }
+
+    /// Pending keys as the mode badge shows them: as typed, except that a search shows its pattern as
+    /// edited so far (`d/fo`, not `d/foo⌫`).
+    static func describe(_ keys: [VimKey]) -> String {
+        // Nothing before a search can be a literal `/` or `?`: as the target of `f`, `t` or `r` it
+        // would have completed the command.
+        guard let start = keys.firstIndex(where: { $0 == .char("/") || $0 == .char("?") }) else {
+            return keys.map(\.display).joined()
+        }
+        let prefix = keys[...start].map(\.display).joined()
+        var stream = VimKeyStream(Array(keys[(start + 1)...]))
+        guard case .typing(let pattern) = readPattern(&stream) else { return prefix }
+        return prefix + String(pattern)
     }
 
     private static func parseNormal(_ keys: [VimKey]) -> VimParseResult {
@@ -381,6 +398,16 @@ enum VimParser {
         case .char("_"): return .motion(.currentLineFirstNonBlank)
         case .char("+"), .enter: return .motion(.nextLineFirstNonBlank)
         case .char("-"): return .motion(.previousLineFirstNonBlank)
+        case .char("n"): return .motion(.repeatSearch(reverse: false))
+        case .char("N"): return .motion(.repeatSearch(reverse: true))
+        case .char("*"): return .motion(.searchWord(forward: true, wholeWord: true))
+        case .char("#"), .char("£"): return .motion(.searchWord(forward: false, wholeWord: true))
+        case .char("/"), .char("?"):
+            switch readPattern(&stream) {
+            case .typing: return .incomplete
+            case .cancelled: return .invalid
+            case .entered(let pattern): return .motion(.search(String(pattern), forward: key == .char("/")))
+            }
         case .char("f"), .char("F"), .char("t"), .char("T"):
             guard let target = stream.next() else { return .incomplete }
             guard case .char(let c) = target else { return .invalid }
@@ -403,11 +430,48 @@ enum VimParser {
             case .char("0"): return .motion(.lineStart)
             case .char("^"): return .motion(.firstNonBlank)
             case .char("$"): return .motion(.lineEnd)
+            case .char("*"): return .motion(.searchWord(forward: true, wholeWord: false))
+            case .char("#"), .char("£"): return .motion(.searchWord(forward: false, wholeWord: false))
             default: return .invalid
             }
         default:
             return .invalid
         }
+    }
+
+    private enum PatternParse {
+        case typing([Character])
+        case entered([Character])
+        case cancelled
+    }
+
+    /// Reads the pattern typed after `/` or `?` up to Enter, applying Vim's command-line edits:
+    /// Backspace (which cancels the search when the pattern is already empty), Ctrl-W, Ctrl-U.
+    private static func readPattern(_ stream: inout VimKeyStream) -> PatternParse {
+        var pattern: [Character] = []
+        while let key = stream.next() {
+            switch key {
+            case .enter, .ctrl("j"):
+                return .entered(pattern)
+            case .backspace, .ctrl("h"):
+                guard !pattern.isEmpty else { return .cancelled }
+                pattern.removeLast()
+            case .ctrl("w"):
+                while pattern.last?.isWhitespace == true { pattern.removeLast() }
+                if let last = pattern.last {
+                    let keyword = last.isWordCharacter
+                    while let c = pattern.last, !c.isWhitespace, c.isWordCharacter == keyword { pattern.removeLast() }
+                }
+            case .ctrl("u"):
+                pattern.removeAll()
+            case .char(let c):
+                pattern.append(c)
+            default:
+                // Arrows, Tab and other control keys: no history or in-pattern cursor movement.
+                break
+            }
+        }
+        return .typing(pattern)
     }
 
     private static func textObject(for key: VimKey) -> TextObject? {

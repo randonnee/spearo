@@ -1,5 +1,32 @@
 import Foundation
 
+/// What `/`, `?`, `*` and `#` look for. Patterns are literal text: Vim's regex syntax isn't supported.
+struct VimSearchPattern: Equatable {
+    var chars: [Character]
+    var ignoreCase: Bool
+    /// `*` and `#` on a keyword match it only where it isn't part of a longer keyword (Vim's `\<…\>`).
+    var wholeWord = false
+}
+
+extension VimSearchPattern {
+    /// A pattern typed after `/` or `?`. Case is ignored unless the pattern has an uppercase letter
+    /// (Vim with 'ignorecase' and 'smartcase'); `\c` or `\C` anywhere in it forces either way.
+    init(typed: String) {
+        var chars = Array(typed)
+        var forcedIgnoreCase: Bool?
+        var i = 0
+        while i + 1 < chars.count {
+            if chars[i] == "\\" && (chars[i + 1] == "c" || chars[i + 1] == "C") {
+                forcedIgnoreCase = chars[i + 1] == "c"
+                chars.removeSubrange(i...(i + 1))
+            } else {
+                i += 1
+            }
+        }
+        self.init(chars: chars, ignoreCase: forcedIgnoreCase ?? !chars.contains(where: \.isUppercase))
+    }
+}
+
 /// Motion and text object primitives. Indices are grapheme positions in the buffer.
 extension VimText {
     /// 0 = whitespace, 1 = keyword characters (or any non-blank for WORDs), 2 = punctuation.
@@ -93,6 +120,61 @@ extension VimText {
                 if found == count { return i }
             }
         }
+    }
+
+    // MARK: - Search
+
+    /// `/`, `?`, `n`, `*`, …: start of the `count`th match after (or before) `index`, wrapping around
+    /// the ends of the buffer like Vim's 'wrapscan'. A lone match under the cursor is found again.
+    func search(_ pattern: VimSearchPattern, from index: Int, forward: Bool, count times: Int) -> Int? {
+        let length = pattern.chars.count
+        guard length > 0, length <= count else { return nil }
+        let folded = pattern.ignoreCase ? pattern.chars.map { $0.lowercased() } : []
+
+        func matches(at i: Int) -> Bool {
+            for (offset, char) in pattern.chars.enumerated() {
+                let candidate = chars[i + offset]
+                if candidate == char { continue }
+                if pattern.ignoreCase && candidate.lowercased() == folded[offset] { continue }
+                return false
+            }
+            if pattern.wholeWord {
+                if i > 0 && chars[i - 1].isWordCharacter { return false }
+                if i + length < count && chars[i + length].isWordCharacter { return false }
+            }
+            return true
+        }
+
+        // Collecting every match first keeps a large count from rescanning the buffer once per step.
+        let starts = (0...(count - length)).filter(matches(at:))
+        guard !starts.isEmpty else { return nil }
+        let steps = max(times, 1) - 1
+        if forward {
+            let first = starts.firstIndex { $0 > index } ?? starts.count
+            return starts[(first + steps) % starts.count]
+        }
+        let first = starts.lastIndex { $0 < index } ?? -1
+        let wrapped = (first - steps) % starts.count
+        return starts[wrapped < 0 ? wrapped + starts.count : wrapped]
+    }
+
+    /// `*` / `#`: the keyword under or after `index` on its line, or failing that the run of other
+    /// non-blank characters there, as Vim picks it. `keyword` says which, since only a keyword is
+    /// matched as a whole word.
+    func searchWord(at index: Int) -> (range: Range<Int>, keyword: Bool)? {
+        let start = lineStart(index)
+        let end = lineEnd(index)
+        for (cls, keyword) in [(1, true), (2, false)] {
+            var i = min(max(index, start), end)
+            while i < end && wordClass(i, big: false) != cls { i += 1 }
+            guard i < end else { continue }
+            var lower = i
+            var upper = i + 1
+            while lower > start && wordClass(lower - 1, big: false) == cls { lower -= 1 }
+            while upper < end && wordClass(upper, big: false) == cls { upper += 1 }
+            return (lower..<upper, keyword)
+        }
+        return nil
     }
 
     // MARK: - Brackets

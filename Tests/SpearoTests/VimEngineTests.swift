@@ -176,6 +176,100 @@ final class VimEngineTests: XCTestCase {
         check("a\nb\n\nc\n|d", "{", "a\nb\n|\nc\nd")
     }
 
+    // MARK: - Search
+
+    func testSearch() {
+        check("|foo bar foo baz", "/foo<CR>", "foo bar |foo baz")
+        check("|foo bar foo baz", "/foo<CR>n", "|foo bar foo baz")
+        check("foo bar |foo baz", "?bar<CR>", "foo |bar foo baz")
+        check("|a x a x a", "2/a<CR>", "a x a x |a")
+        check("|a x a x a", "/a<CR>N", "|a x a x a")
+        check("a b a b |a", "?a<CR>n", "|a b a b a")
+        check("a b a b |a", "?a<CR>N", "a b a b |a")
+        check("|a\nb\na", "/a<CR>", "a\nb\n|a")
+        check("|😀a 😀b", "/😀b<CR>", "😀a |😀b")
+        check("|foo", "/zz<CR>", "|foo")
+        check("|foo bar", "/bar<CR>", "foo |bar", multiline: false)
+    }
+
+    func testSearchCase() {
+        check("|x Foo foo", "/foo<CR>", "x |Foo foo")
+        check("|x foo Foo", "/Foo<CR>", "x foo |Foo")
+        check("|x Foo foo", "/foo\\C<CR>", "x Foo |foo")
+        check("|x foo FOO", "/\\cFOO<CR>", "x |foo FOO")
+    }
+
+    func testEmptySearchReusesLastPattern() {
+        check("|a b a b", "/b<CR>/<CR>", "a b a |b")
+        check("|a b a b", "/b<CR>?<CR>", "a b a |b")
+        check("|a b a b", "/<CR>", "|a b a b")
+    }
+
+    func testSearchWithOperators() {
+        check("|foo bar baz", "d/baz<CR>", "|baz")
+        check("|foo bar baz", "c/ba<CR>X<Esc>", "|Xbar baz")
+        check("|a1 a2 a3", "/a<CR>dn", "a1 |a3")
+        check("|ab;cd;ef", "d/;<CR>.", "|;ef")
+        check("|foo\nbar\nbaz", "d/baz<CR>", "|baz")
+        check("|foo bar baz", "v/baz<CR>d", "|az")
+    }
+
+    func testStarAndHash() {
+        check("|foo bar foo", "*", "foo bar |foo")
+        check("foo bar f|oo", "#", "|foo bar foo")
+        check("|foo food foo", "*", "foo food |foo")
+        check("|foo food foo", "g*", "foo |food foo")
+        check("|foo Foo", "*", "foo |Foo")
+        check("|  foo x foo", "*", "  foo x |foo")
+        check("a |== b", "*", "a == |b")
+        check("|== ==", "*", "== |==")
+        check("|foo food foo foo", "*n", "foo food foo |foo")
+        check("foo x foo x |foo", "#n", "|foo x foo x foo")
+        check("|a a a a", "2*", "a a |a a")
+        check("|foo bar foo", "d*", "|foo")
+    }
+
+    func testSearchPreviewWhileTyping() {
+        let harness = VimHarness("|foo bar baz")
+        harness.type("/ba")
+        XCTAssertEqual(harness.selection, 4..<6, "the match is selected while typing")
+        XCTAssertEqual(harness.engine.pendingDescription, "/ba")
+        harness.type("z")
+        XCTAssertEqual(harness.selection, 8..<11)
+        harness.type("<BS><BS>ar")
+        XCTAssertEqual(harness.selection, 4..<7)
+        XCTAssertEqual(harness.engine.pendingDescription, "/bar")
+        harness.type("<Esc>")
+        XCTAssertEqual(harness.selection, 0..<1, "Escape cancels the search")
+        XCTAssertEqual(harness.engine.mode, .normal)
+
+        harness.type("/baz<CR>")
+        XCTAssertEqual(harness.marked, "foo bar |baz")
+        XCTAssertEqual(harness.selection, 8..<9)
+        XCTAssertEqual(harness.engine.mode, .normal)
+
+        let visual = VimHarness("|foo bar baz")
+        visual.type("v/ba")
+        XCTAssertEqual(visual.selection, 0..<5)
+        XCTAssertEqual(visual.engine.mode, .visual)
+
+        let pending = VimHarness("|foo bar baz")
+        pending.type("d/zz")
+        XCTAssertEqual(pending.selection, 0..<1, "no match: the cursor stays")
+        XCTAssertEqual(pending.engine.pendingDescription, "d/zz")
+    }
+
+    func testSearchPatternEditing() {
+        let harness = VimHarness("|foo")
+        harness.type("/foo bar<C-w>")
+        XCTAssertEqual(harness.engine.pendingDescription, "/foo ")
+        harness.type("<C-u>")
+        XCTAssertEqual(harness.engine.pendingDescription, "/")
+        harness.type("<BS>")
+        XCTAssertEqual(harness.engine.pendingDescription, "", "Backspace on an empty pattern cancels")
+        check("|abc", "/<BS>x", "|bc")
+    }
+
     // MARK: - Operators
 
     func testChangeInnerWord() {

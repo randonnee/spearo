@@ -53,6 +53,10 @@ final class VimEngine {
     private var anchor = 0
     private var desiredColumn: Int?
     private var lastFind: (kind: FindKind, char: Character)?
+    private var lastSearch: (pattern: VimSearchPattern, forward: Bool)?
+    /// While a search pattern is being typed, the match it would go to, shown as the selection like
+    /// Vim's 'incsearch'. The field then shows this instead of the cursor.
+    private var searchPreview: Range<Int>?
     private var lastChange: RecordedChange?
     private var insertRecording: InsertRecording?
     private var isReplaying = false
@@ -72,7 +76,7 @@ final class VimEngine {
     }
 
     var pendingDescription: String {
-        pendingKeys.map(\.display).joined()
+        VimParser.describe(pendingKeys)
     }
 
     // MARK: - Host entry points
@@ -82,6 +86,7 @@ final class VimEngine {
         text = input
         finishInsertRecording()
         pendingKeys = []
+        searchPreview = nil
         desiredColumn = nil
         if selection.count > 0 {
             mode = .visual
@@ -102,6 +107,7 @@ final class VimEngine {
             return VimUpdate(text: nil, selection: selection, consumed: false)
         }
         sync(selection: selection)
+        searchPreview = nil
 
         if key == .escape || key == .ctrl("[") || key == .ctrl("c") {
             if !pendingKeys.isEmpty {
@@ -123,7 +129,7 @@ final class VimEngine {
         var effect: VimEffect?
         switch VimParser.parse(pendingKeys, visual: mode != .normal) {
         case .incomplete:
-            break
+            searchPreview = searchPreviewSelection()
         case .invalid:
             pendingKeys = []
         case .complete(let count, let command):
@@ -143,6 +149,7 @@ final class VimEngine {
         }
         sync(selection: selection)
         pendingKeys = []
+        searchPreview = nil
         return passThroughUpdate()
     }
 
@@ -156,13 +163,15 @@ final class VimEngine {
         } else {
             sync(selection: selection)
         }
-        return VimUpdate(text: nil, selection: currentSelection())
+        searchPreview = searchPreviewSelection()
+        return VimUpdate(text: nil, selection: searchPreview ?? currentSelection())
     }
 
     /// Back to insert mode without touching the text, e.g. when focus moves to another field.
     func reset() {
         mode = .insert
         pendingKeys = []
+        searchPreview = nil
         insertRecording = nil
         desiredColumn = nil
     }
@@ -198,6 +207,8 @@ final class VimEngine {
     private func sync(selection: Range<Int>) {
         anchor = min(anchor, text.count)
         cursor = min(cursor, text.count)
+        // The field is showing the match of a search being typed, not the cursor: nothing to reconcile.
+        if searchPreview != nil { return }
         let selection = text.clamped(selection)
         switch mode {
         case .insert:
@@ -232,10 +243,35 @@ final class VimEngine {
         if mode == .normal { cursor = text.clampNormal(cursor) }
         return VimUpdate(
             text: text == original ? nil : text,
-            selection: currentSelection(),
+            selection: searchPreview ?? currentSelection(),
             consumed: true,
             effect: effect
         )
+    }
+
+    /// While the pending keys are a search being typed (`/fo`, `d?fo`, `v/fo`): the match it would go
+    /// to, or in visual mode the selection extended to it.
+    private func searchPreviewSelection() -> Range<Int>? {
+        guard mode != .insert, !pendingKeys.isEmpty,
+              // Pressing Enter now would complete the search, so parsing with it shows what's being typed.
+              case .complete(let count, let command) = VimParser.parse(pendingKeys + [.enter], visual: mode != .normal)
+        else { return nil }
+        let motion: Motion
+        switch command {
+        case .move(let m), .operate(_, .motion(let m)): motion = m
+        default: return nil
+        }
+        guard case .search(let typed, let forward) = motion else { return nil }
+        let pattern = VimSearchPattern(typed: typed)
+        guard let match = text.search(pattern, from: cursor, forward: forward, count: count ?? 1) else { return nil }
+        switch mode {
+        case .visual:
+            return min(anchor, match)..<min(max(anchor, match) + 1, text.count)
+        case .visualLine:
+            return text.lineStart(min(anchor, match))..<text.lineEndIncludingNewline(max(anchor, match))
+        default:
+            return match..<(match + pattern.chars.count)
+        }
     }
 
     private func passThroughUpdate() -> VimUpdate {
@@ -404,7 +440,35 @@ final class VimEngine {
             }
             if forOperator && moved == 0 && steps > 0 { return nil }
             return MotionResult(target: text.firstNonBlank(line), kind: .linewise)
+
+        case .search(let typed, let forward):
+            // An empty pattern (`/⏎`) searches for the last one again, in the new direction.
+            let typedPattern = VimSearchPattern(typed: typed)
+            guard let pattern = typedPattern.chars.isEmpty ? lastSearch?.pattern : typedPattern else { return nil }
+            lastSearch = (pattern, forward)
+            return searchTarget(pattern, forward: forward, count: n, from: start)
+
+        case .repeatSearch(let reverse):
+            guard let lastSearch else { return nil }
+            return searchTarget(lastSearch.pattern, forward: lastSearch.forward != reverse, count: n, from: start)
+
+        case .searchWord(let forward, let wholeWord):
+            guard let word = text.searchWord(at: start) else { return nil }
+            // Vim's `*` ignores case under 'ignorecase' even with 'smartcase'.
+            let pattern = VimSearchPattern(
+                chars: Array(text.chars[word.range]),
+                ignoreCase: true,
+                wholeWord: wholeWord && word.keyword
+            )
+            lastSearch = (pattern, forward)
+            // Searching from the start of the word skips the word itself, like Vim.
+            return searchTarget(pattern, forward: forward, count: n, from: word.range.lowerBound)
         }
+    }
+
+    private func searchTarget(_ pattern: VimSearchPattern, forward: Bool, count: Int, from start: Int) -> MotionResult? {
+        guard let target = text.search(pattern, from: start, forward: forward, count: count) else { return nil }
+        return MotionResult(target: target, kind: .exclusive)
     }
 
     private func findTarget(_ kind: FindKind, _ char: Character, count: Int, from start: Int, repeating: Bool) -> MotionResult? {

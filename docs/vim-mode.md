@@ -46,6 +46,12 @@ Keys accumulate in `pendingKeys`; after each key `VimParser.parse` re-parses the
 - `apply(_:range:linewise:from:)` performs an operator. Linewise delete of the last line removes the preceding newline; linewise change keeps the first line's indentation.
 - Text objects live in `VimMotions.swift`. Multi-line inner brackets (`ci{` on a block) are linewise, matching Vim.
 
+### Search
+- `/pattern⏎` and `?pattern⏎` are ordinary motions (exclusive, like Vim), so they work after operators (`d/foo⏎`) and in visual mode. `VimParser.readPattern` reads the pattern out of the pending keys, applying Backspace / Ctrl-H, Ctrl-W and Ctrl-U. A Backspace on an empty pattern returns `.invalid`, which cancels the search the way Vim does. Because the pattern lives in the key sequence, dot-repeat just re-parses `d/foo⏎`.
+- Patterns are **literal text**: Vim regex syntax isn't translated. `VimSearchPattern(typed:)` uses 'ignorecase' + 'smartcase' semantics and strips `\c` / `\C`. `*`/`#` take the keyword under or after the cursor (or else the punctuation run there, like Vim). They match it as a whole word (`g*`/`g#` don't) and ignore case, as Vim does with 'ignorecase'. They search from the word's start so the word itself is skipped.
+- `VimText.search` collects all match starts once, then picks the `count`th one in the given direction with wraparound ('wrapscan'), so `999n` doesn't rescan the buffer 999 times. An empty pattern (`/⏎`) reuses `lastSearch` in the new direction; `n`/`N` reuse it in the same/opposite direction.
+- **Incsearch preview:** while the pending keys are an unfinished search, `searchPreviewSelection()` parses `pendingKeys + [.enter]` and returns the match it would land on (in visual mode, the selection extended to it). `makeUpdate` shows that instead of the cursor, so the field scrolls to and highlights the match. While a preview is shown, `sync(selection:)` ignores the field's selection: otherwise the multi-character match would look like a mouse selection and switch to visual mode. The badge shows the edited pattern via `VimParser.describe` (`d/fo`, not `d/foo⌫`).
+
 ### Registers
 `VimRegister` protocol. The app uses `VimPasteboardRegister` (system clipboard, like `clipboard=unnamed`): it remembers whether *its own* last write was linewise via `changeCount`; text copied elsewhere that ends in `\n` pastes linewise. Tests use `VimMemoryRegister`. In single-line fields pasted newlines become spaces.
 
@@ -69,7 +75,7 @@ check("foo b|ar baz", "ciwqux<Esc>", "foo qu|x baz")   // | = cursor (before the
 check("fo|o", "obar<Esc>", "fooba|r", multiline: false)
 ```
 
-Special keys: `<Esc> <CR> <BS> <Del> <Tab> <Left> <Right> <Up> <Down> <C-r>`. For selections, registers, pass-through, or effects, use `VimHarness` directly (`harness.selection`, `harness.register`, `harness.lastConsumed`, `harness.undoCount`).
+Special keys: `<Esc> <CR> <BS> <Del> <Tab> <Left> <Right> <Up> <Down>`, and `<C-x>` for Ctrl+letter (`<C-r>`, `<C-w>`). For selections, registers, pass-through, or effects, use `VimHarness` directly (`harness.selection`, `harness.register`, `harness.lastConsumed`, `harness.undoCount`).
 
 ## The host (`VimModeController`)
 
@@ -84,7 +90,7 @@ Special keys: `<Esc> <CR> <BS> <Del> <Tab> <Left> <Right> <Up> <Down> <C-r>`. Fo
 | Key | Result |
 | --- | --- |
 | Cmd + anything | pass through (block collapsed first in normal mode), resync 0.1 s later |
-| Ctrl-R, Ctrl-[, Ctrl-C, Ctrl-N/P/H/J | vim keys |
+| Ctrl-R, Ctrl-[, Ctrl-C, Ctrl-N/P/H/J, Ctrl-U/W | vim keys (Ctrl-U/W only edit a search pattern; elsewhere the engine drops them) |
 | other Ctrl+letter | swallowed — in Cocoa they're Emacs edits (Ctrl-D deletes, Ctrl-K kills) |
 | Esc, Return, Delete, Forward Delete, Tab, arrows | vim keys (Shift-Tab and Shift/Option-arrows pass through) |
 | F-keys, Home/End, Page Up/Down (no printable char) | pass through |
@@ -136,7 +142,8 @@ Read Spearo's log after the user reproduces the problem (your shell can't use AX
 Common AX errors: -25205 attribute unsupported, -25200 failure, -25204 cannot complete (app busy/timeout), -25211 API disabled (no permission).
 
 ## Known limitations
-- Not implemented: `/` `?` `n` `*` search, marks, named registers, macros, `R`, `gv`, block visual, counts on insert (`3ifoo`), Ctrl-D/U scrolling.
+- Not implemented: marks, named registers, macros, `R`, `gv`, block visual, counts on insert (`3ifoo`), Ctrl-D/U scrolling.
+- Search: no regex, search offsets (`/foo/e`), history, or highlighting of every match. "Pattern not found" isn't reported: the cursor just stays put, and while typing, the lack of a preview selection is the only sign. Option-typed characters (é, ∑) can't be typed into a pattern, because the host swallows Option+key in normal mode.
 - `j`/`k` move by logical lines, not wrapped display lines.
 - Undo granularity is the app's: `ciw` + typing is usually two undo steps.
 - IME composition isn't detected; Esc during composition enters normal mode.

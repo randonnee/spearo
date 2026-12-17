@@ -52,7 +52,8 @@ open Spearo.app             # then grant Accessibility in System Settings
 
 ### Vim mode
 - Esc (or Ctrl-[) in a text field → normal mode: a one-character selection acts as the block cursor and a floating `NORMAL` / `VISUAL` / `V-LINE` badge (with pending keys, e.g. `NORMAL  d2`) appears at the field.
-- Supported: counts; motions `h j k l w W b B e E ge gE 0 ^ $ gg G f F t T ; , % { } _ + -`; operators `d c y > < g~ gu gU` (doubled forms work linewise) with motions or text objects `iw aw iW aW i" a" i' a' i( a( ib i[ i{ iB i< ip ap` plus backtick quotes (bracket objects take counts); `x X s S D C Y p P r ~ J gJ i a I A o O u Ctrl-R .`; visual `v` and visual-line `V` with `o`, operators, `p`, `r`, `J`, `I`, `A`.
+- Supported: counts; motions `h j k l w W b B e E ge gE 0 ^ $ gg G f F t T ; , % { } _ + -`, search `/ ? n N * # g* g#`; operators `d c y > < g~ gu gU` (doubled forms work linewise) with motions or text objects `iw aw iW aW i" a" i' a' i( a( ib i[ i{ iB i< ip ap` plus backtick quotes (bracket objects take counts); `x X s S D C Y p P r ~ J gJ i a I A o O u Ctrl-R .`; visual `v` and visual-line `V` with `o`, operators, `p`, `r`, `J`, `I`, `A`.
+- Search patterns are plain text, not regex, and wrap around the field. Case is ignored unless the pattern has a capital letter (`\c` / `\C` force it); `*` / `#` ignore case. While a pattern is typed the badge shows it and the field selects the match it would jump to; Backspace, Ctrl-W, Ctrl-U edit it, Enter jumps, Esc cancels.
 - Esc in normal mode with nothing pending passes through to the app (so Esc Esc still dismisses things). Cmd shortcuts always pass through. Enter/Tab pass through in single-line fields.
 - The register is the system clipboard. `u` / Ctrl-R send Cmd+Z / Cmd+Shift+Z to the app.
 - Toggle globally or per app from the menu bar ("Disable Vim Mode in <App>") or Settings. Terminals, editors with their own vim mode, and launchers are excluded by default.
