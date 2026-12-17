@@ -20,6 +20,8 @@ struct HintTarget {
 /// area); each web view is queried in one call through the search API VoiceOver uses, which both WebKit
 /// and Chromium implement, falling back to a walk when that fails. See docs/click-hints.md.
 final class ClickableElementCollector {
+    typealias Result = (targets: [HintTarget], stats: Stats)
+
     struct Stats: CustomStringConvertible {
         var visited = 0
         var actionChecks = 0
@@ -45,6 +47,7 @@ final class ClickableElementCollector {
     private let deadline: Date
     private var filter = HintTargetFilter()
     private var targets: [HintTarget] = []
+    private var labelledElements = Set<AXUIElement>()
     /// Frames of windows already walked; elements of later windows under them are hidden.
     private var occluders: [CGRect] = []
     private(set) var stats = Stats()
@@ -60,12 +63,13 @@ final class ClickableElementCollector {
     private struct Node {
         let element: AXUIElement
         let role: String
+        let subrole: String?
         let frame: CGRect?
         let isEnabled: Bool
     }
 
     /// - Parameter screenBounds: union of all screens, in Accessibility coordinates.
-    static func collect(pid: pid_t, screenBounds: CGRect, budget: TimeInterval) -> (targets: [HintTarget], stats: Stats) {
+    static func collect(pid: pid_t, screenBounds: CGRect, budget: TimeInterval) -> Result {
         let collector = ClickableElementCollector(pid: pid, screenBounds: screenBounds, budget: budget)
         collector.run()
         return (collector.targets, collector.stats)
@@ -103,13 +107,15 @@ final class ClickableElementCollector {
         // The menu bar is hidden while the window is full screen, though AX still reports its items.
         let isFullScreen = focused.flatMap { AXText.attribute($0, "AXFullScreen") as? Bool } ?? false
         if !isFullScreen {
+            let context = Context(clip: screenBounds, containerArea: Self.area(screenBounds))
             // Only the top-level items: their menus are in the tree even while closed.
             for item in menuBarItems where !isOutOfTime {
                 guard let node = fetchNode(item), let frame = node.frame else { continue }
                 stats.visited += 1
                 let visible = frame.intersection(screenBounds)
-                if node.role == kAXMenuBarItemRole, node.isEnabled, filter.acceptControl(visible) {
-                    targets.append(HintTarget(element: item, frame: visible, clip: screenBounds))
+                if node.role == kAXMenuBarItemRole, node.isEnabled, !labelledElements.contains(item),
+                   filter.acceptControl(visible) {
+                    add(node, visible, context)
                 }
             }
         }
@@ -166,7 +172,9 @@ final class ClickableElementCollector {
             context.containerArea = Self.area(clip)
         }
 
-        let kind = HintRoles.kind(role: node.role, inWebArea: context.inWebArea, inNativeRow: context.inNativeRow)
+        let kind = HintRoles.kind(
+            role: node.role, subrole: node.subrole, inWebArea: context.inWebArea, inNativeRow: context.inNativeRow
+        )
         guard consider(node, kind: kind, visible: visible, context: context) else { return }
         if kind == .row { context.inNativeRow = true }
 
@@ -181,19 +189,17 @@ final class ClickableElementCollector {
 
     /// Records the element as a target if it qualifies. Returns whether to look at its children.
     private func consider(_ node: Node, kind: HintElementKind, visible: CGRect, context: Context) -> Bool {
+        guard kind != .other, !labelledElements.contains(node.element), !isOccluded(visible) else {
+            return kind != .control
+        }
         switch kind {
-        case .control:
-            if node.isEnabled, !isOccluded(visible), filter.acceptControl(visible) {
+        case .control, .outlineRow, .row:
+            if (node.isEnabled || kind == .row), filter.acceptControl(visible) {
                 add(node, visible, context)
             }
-            return false
-        case .row:
-            if !isOccluded(visible), filter.acceptControl(visible) {
-                add(node, visible, context)
-            }
-            return true
+            return kind != .control
         case .pressable:
-            if node.isEnabled, !isOccluded(visible), filter.shouldConsiderPressable(visible),
+            if node.isEnabled, filter.shouldConsiderPressable(visible),
                hasPressAction(node.element),
                filter.acceptPressable(visible, containerArea: context.containerArea) {
                 add(node, visible, context)
@@ -205,6 +211,7 @@ final class ClickableElementCollector {
     }
 
     private func add(_ node: Node, _ visible: CGRect, _ context: Context) {
+        labelledElements.insert(node.element)
         targets.append(HintTarget(element: node.element, frame: visible, clip: context.clip))
         if context.inWebArea { stats.webTargets += 1 }
     }
@@ -234,11 +241,11 @@ final class ClickableElementCollector {
             guard let frame = node.frame, frame.width > 0, frame.height > 0, frame.intersects(clip) else { continue }
             let visible = frame.intersection(clip)
             if node.role == "AXWebArea" {
-                // An iframe. If the browser's search already went inside it, the filter drops the repeats.
+                // An iframe. The same elements can also appear in the outer search, with a different clip.
                 if nesting < 3 { _ = searchWebArea(element, clip: visible, nesting: nesting + 1) }
                 continue
             }
-            let kind = HintRoles.kind(role: node.role, inWebArea: true, inNativeRow: false)
+            let kind = HintRoles.kind(role: node.role, subrole: node.subrole, inWebArea: true, inNativeRow: false)
             _ = consider(node, kind: kind, visible: visible, context: context)
         }
         return true
@@ -247,14 +254,14 @@ final class ClickableElementCollector {
     // MARK: - Accessibility reads
 
     private static let nodeAttributes = [
-        kAXRoleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute,
+        kAXRoleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute, kAXSubroleAttribute,
     ] as CFArray
 
-    /// Role, frame, and enabled state in one round trip.
+    /// Role, subrole, frame, and enabled state in one round trip.
     private func fetchNode(_ element: AXUIElement) -> Node? {
         var values: CFArray?
         guard AXUIElementCopyMultipleAttributeValues(element, Self.nodeAttributes, [], &values) == .success,
-              let values = values as? [AnyObject], values.count == 4,
+              let values = values as? [AnyObject], values.count == 5,
               let role = values[0] as? String else {
             return nil
         }
@@ -267,7 +274,7 @@ final class ClickableElementCollector {
         }
         // Missing attributes come back as AXValues holding an error, not booleans.
         let isEnabled = (values[3] as? Bool) ?? true
-        return Node(element: element, role: role, frame: frame, isEnabled: isEnabled)
+        return Node(element: element, role: role, subrole: values[4] as? String, frame: frame, isEnabled: isEnabled)
     }
 
     /// The AXValue in `object` if it holds `type` (missing attributes hold an error instead).

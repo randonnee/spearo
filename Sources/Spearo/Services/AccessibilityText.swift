@@ -61,14 +61,13 @@ enum AXText {
         return FocusedTextField(element: element, pid: pid, isMultiline: multiline)
     }
 
-    /// Chromium and Electron apps only build their accessibility tree once asked to.
     /// Chromium-based apps build the accessibility tree for web content only when asked: Electron
     /// apps through `AXManualAccessibility`, Chrome and other browsers through
     /// `AXEnhancedUserInterface` (what VoiceOver sets). Returns a summary for logging.
-    static func enableWebAccessibility(pid: pid_t) -> String {
+    static func enableWebAccessibility(pid: pid_t, alwaysRequestEnhanced: Bool = false) -> String {
         let app = AXUIElementCreateApplication(pid)
         let manual = AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        if manual == .success {
+        if manual == .success, !alwaysRequestEnhanced {
             return "AXManualAccessibility"
         }
         let enhanced = AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)

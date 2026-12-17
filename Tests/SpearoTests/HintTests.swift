@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import XCTest
 @testable import Spearo
@@ -53,12 +54,74 @@ final class HintLabelTests: XCTestCase {
     }
 }
 
+final class HintWebViewTests: XCTestCase {
+    func testTeamsRetriesWhenFirstCollectionsOnlyFindNativeUI() {
+        let frame = CGRect(x: 10, y: 10, width: 20, height: 20)
+        let nativeButton = HintTarget(element: AXUIElementCreateApplication(getpid()), frame: frame, clip: frame)
+        var collections = [
+            ClickableElementCollector.Stats(visited: 17),
+            ClickableElementCollector.Stats(visited: 17),
+            ClickableElementCollector.Stats(visited: 120, webAreas: 1, webTargets: 20),
+        ]
+        var requests = 0
+        var waits = 0
+        let result = HintModeController.collectWebView2Hints(
+            collect: { ([nativeButton], collections.removeFirst()) },
+            requestWebAccessibility: {
+                XCTAssertEqual(collections.count, 2)
+                requests += 1
+            },
+            wait: { _ in
+                XCTAssertEqual(requests, 1)
+                waits += 1
+            }
+        )
+        XCTAssertEqual(result.stats.webTargets, 20)
+        XCTAssertEqual(waits, 2)
+    }
+
+    func testTeamsFallsBackToNativeHintsWhenWebViewStaysEmpty() {
+        let frame = CGRect(x: 10, y: 10, width: 20, height: 20)
+        let nativeButton = HintTarget(element: AXUIElementCreateApplication(getpid()), frame: frame, clip: frame)
+        var waits = 0
+        let result = HintModeController.collectWebView2Hints(
+            collect: { ([nativeButton], .init(visited: 17)) },
+            requestWebAccessibility: {},
+            wait: { _ in waits += 1 }
+        )
+        XCTAssertEqual(result.targets.map(\.frame), [frame])
+        XCTAssertEqual(waits, 2)
+    }
+
+    func testTeamsDoesNotRequestAccessibilityWhenWebTargetsAlreadyExist() {
+        let result = HintModeController.collectWebView2Hints(
+            collect: { ([], .init(webAreas: 1, webTargets: 20)) },
+            requestWebAccessibility: { XCTFail("Web content is already available") },
+            wait: { _ in XCTFail("No retry needed") }
+        )
+        XCTAssertEqual(result.stats.webTargets, 20)
+    }
+
+    func testTeamsStopsRetryingIfCollectionTimesOut() {
+        var collections = [
+            ClickableElementCollector.Stats(),
+            ClickableElementCollector.Stats(timedOut: true),
+        ]
+        let result = HintModeController.collectWebView2Hints(
+            collect: { ([], collections.removeFirst()) },
+            requestWebAccessibility: {},
+            wait: { _ in }
+        )
+        XCTAssertTrue(result.stats.timedOut)
+        XCTAssertTrue(collections.isEmpty)
+    }
+}
+
 final class HintTargetFilterTests: XCTestCase {
     func testRoleKinds() {
         XCTAssertEqual(HintRoles.kind(role: "AXButton", inWebArea: false, inNativeRow: false), .control)
         XCTAssertEqual(HintRoles.kind(role: "AXLink", inWebArea: true, inNativeRow: false), .control)
         XCTAssertEqual(HintRoles.kind(role: "AXRow", inWebArea: false, inNativeRow: false), .row)
-        XCTAssertEqual(HintRoles.kind(role: "AXRow", inWebArea: true, inNativeRow: false), .pressable)
         XCTAssertEqual(HintRoles.kind(role: "AXGroup", inWebArea: true, inNativeRow: false), .pressable)
         XCTAssertEqual(HintRoles.kind(role: "AXScrollArea", inWebArea: false, inNativeRow: false), .other)
         // Inside a native row, text cells are covered by the row; real buttons get their own label.
@@ -67,12 +130,35 @@ final class HintTargetFilterTests: XCTestCase {
         XCTAssertEqual(HintRoles.kind(role: "AXDisclosureTriangle", inWebArea: false, inNativeRow: true), .control)
     }
 
+    func testOutlineRowsAreHintTargetsWithoutPressButOrdinaryWebRowsAreNot() {
+        XCTAssertEqual(
+            HintRoles.kind(role: "AXRow", subrole: "AXOutlineRow", inWebArea: true, inNativeRow: false), .outlineRow
+        )
+        XCTAssertEqual(HintRoles.kind(role: "AXRow", inWebArea: true, inNativeRow: false), .pressable)
+    }
+
     func testControlsAtTheSameSpotGetOneLabel() {
         var filter = HintTargetFilter()
         XCTAssertTrue(filter.acceptControl(CGRect(x: 10, y: 10, width: 80, height: 20)))
         XCTAssertFalse(filter.acceptControl(CGRect(x: 11, y: 9, width: 79, height: 22)))
         // A smaller control inside another one is distinct (a close button on a tab).
         XCTAssertTrue(filter.acceptControl(CGRect(x: 70, y: 12, width: 16, height: 16)))
+    }
+
+    func testControlAndWrapperWithDifferentBoundsShareOneHint() {
+        var filter = HintTargetFilter()
+        let button = CGRect(x: 30, y: 20, width: 40, height: 24)
+        let wrapper = CGRect(x: 10, y: 12, width: 80, height: 40)
+        XCTAssertTrue(filter.acceptControl(button))
+        XCTAssertFalse(filter.acceptControl(wrapper))
+        XCTAssertFalse(filter.shouldConsiderPressable(wrapper))
+    }
+
+    func testNearlyOverlaidControlsShareOneHintButAdjacentControlsDoNot() {
+        var filter = HintTargetFilter()
+        XCTAssertTrue(filter.acceptControl(CGRect(x: 10, y: 10, width: 120, height: 30)))
+        XCTAssertFalse(filter.acceptControl(CGRect(x: 18, y: 10, width: 120, height: 30)))
+        XCTAssertTrue(filter.acceptControl(CGRect(x: 115, y: 10, width: 24, height: 30)))
     }
 
     func testTinyElementsAreSkipped() {

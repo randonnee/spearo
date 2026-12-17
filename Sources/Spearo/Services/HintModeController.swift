@@ -39,7 +39,7 @@ final class HintModeController {
     private var workspaceObservers: [NSObjectProtocol] = []
     private var screenObserver: NSObjectProtocol?
     private var mouseMonitor: Any?
-    /// Apps whose web accessibility tree has been requested. Only touched on `queue`.
+    /// Browsers whose web accessibility tree has been requested. Only touched on `queue`.
     private var webAccessibilityPIDs = Set<pid_t>()
 
     private init() {}
@@ -80,32 +80,66 @@ final class HintModeController {
         let generation = self.generation
         let pid = app.processIdentifier
         let bundleID = app.bundleIdentifier ?? "pid \(pid)"
-        let needsWebAccessibility = AXText.needsWebAccessibilityEnabled(app)
+        let isTeams = bundleID == "com.microsoft.teams2"
+        let needsWebAccessibility = !isTeams && AXText.needsWebAccessibilityEnabled(app)
         let screenBounds = HintOverlay.screenBoundsInAXCoordinates()
         queue.async { [weak self] in
             guard let self else { return }
-            let newlyEnabled = needsWebAccessibility && self.enableWebAccessibility(pid: pid, bundleID: bundleID)
-            var result = ClickableElementCollector.collect(pid: pid, screenBounds: screenBounds, budget: Self.collectionBudget)
-            // Right after being asked, a browser may not have built the page's tree yet.
-            if newlyEnabled, result.stats.webAreas > 0, result.stats.webTargets == 0 {
-                Thread.sleep(forTimeInterval: 0.4)
-                result = ClickableElementCollector.collect(pid: pid, screenBounds: screenBounds, budget: Self.collectionBudget)
-            }
+            let result = self.collectHints(
+                pid: pid, bundleID: bundleID, isTeams: isTeams,
+                needsWebAccessibility: needsWebAccessibility, screenBounds: screenBounds
+            )
             DispatchQueue.main.async {
                 self.show(result.targets, stats: result.stats, bundleID: bundleID, generation: generation)
             }
         }
     }
 
-    /// Chromium and Firefox only build web content's accessibility tree once asked. Returns true the
-    /// first time for an app, after giving it a moment to start.
-    private func enableWebAccessibility(pid: pid_t, bundleID: String) -> Bool {
-        guard !webAccessibilityPIDs.contains(pid) else { return false }
-        webAccessibilityPIDs.insert(pid)
-        let result = AXText.enableWebAccessibility(pid: pid)
-        log.notice("Enabled web accessibility in \(bundleID, privacy: .public): \(result, privacy: .public)")
-        Thread.sleep(forTimeInterval: 0.25)
-        return true
+    private func collectHints(
+        pid: pid_t, bundleID: String, isTeams: Bool, needsWebAccessibility: Bool, screenBounds: CGRect
+    ) -> ClickableElementCollector.Result {
+        func collect() -> ClickableElementCollector.Result {
+            ClickableElementCollector.collect(pid: pid, screenBounds: screenBounds, budget: Self.collectionBudget)
+        }
+        func requestWebAccessibility() {
+            let result = AXText.enableWebAccessibility(pid: pid, alwaysRequestEnhanced: isTeams)
+            log.notice("Requested web accessibility in \(bundleID, privacy: .public): \(result, privacy: .public)")
+        }
+
+        if isTeams {
+            return Self.collectWebView2Hints(collect: collect, requestWebAccessibility: requestWebAccessibility)
+        }
+
+        let newlyRequested = needsWebAccessibility && webAccessibilityPIDs.insert(pid).inserted
+        if newlyRequested {
+            requestWebAccessibility()
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        let result = collect()
+        if newlyRequested, result.stats.webAreas > 0, result.stats.webTargets == 0 {
+            Thread.sleep(forTimeInterval: 0.4)
+            return collect()
+        }
+        return result
+    }
+
+    static func collectWebView2Hints(
+        collect: () -> ClickableElementCollector.Result,
+        requestWebAccessibility: () -> Void,
+        wait: (TimeInterval) -> Void = Thread.sleep(forTimeInterval:)
+    ) -> ClickableElementCollector.Result {
+        var result = collect()
+        guard result.stats.webTargets == 0, !result.stats.timedOut else { return result }
+
+        // Teams can expose only its native frame. Both AX requests can report errors while
+        // still waking WebView2, and the web area may not exist until the tree is ready.
+        requestWebAccessibility()
+        for delay in [0.25, 0.4] {
+            wait(delay)
+            result = collect()
+            if result.stats.webTargets > 0 || result.stats.timedOut { break }
+        }
+        return result
     }
 
     private func show(_ found: [HintTarget], stats: ClickableElementCollector.Stats, bundleID: String, generation: Int) {

@@ -60,7 +60,8 @@ open Spearo.app             # then grant Accessibility in System Settings
 - Architecture, app-specific quirks (Chrome, Electron), and how to extend it: [docs/vim-mode.md](docs/vim-mode.md).
 
 ### Click hints
-- **Show Click Hints** (default Shift+Cmd+Space, Homerow's default; also in the menu bar menu) labels every clickable element of the frontmost app: its focused window, floating panels, open menus, and menu bar. Native controls, table rows, and web content (Safari/WebKit views, Chrome and other Chromium browsers, Electron apps, Firefox) all get labels.
+- **Show Click Hints** (default Shift+Cmd+Space, Homerow's default; also in the menu bar menu) labels every clickable element of the frontmost app: its focused window, floating panels, open menus, and menu bar. Native controls, table rows, and web content (Safari/WebKit views, Chrome and other Chromium browsers, Electron apps, Microsoft Teams including its chat list, Firefox) all get labels.
+- Multiple Accessibility elements for the same clickable spot share one hint; distinct controls inside a row, such as a chat's menu button, keep their own hints.
 - Type a label (shown uppercase; home-row letters first) to click its element. Hold a modifier on the label's last letter for another kind of click: Shift = right-click, Cmd = Cmd-click, Option = double-click, Ctrl = just move the pointer there. Delete removes a typed letter. Esc, the hotkey again, a mouse click, or scrolling closes the labels.
 - Internals, filtering rules, and limitations: [docs/click-hints.md](docs/click-hints.md).
 
@@ -86,7 +87,7 @@ Sources/Spearo/
     AccessibilityText.swift     AXText (AXUIElement helpers, focused text field, web-accessibility enabling,
                                 web-view search), SyntheticKeys (marked CGEvents, layout-aware shortcuts, typing),
                                 SyntheticMouse (clicks)
-    HintModeController.swift    Click hints host: hotkey toggle, event tap, key matching, performing the click, logging
+    HintModeController.swift    Click hints host: hotkey toggle, web accessibility startup, event tap, key matching, clicks
     ClickableElementCollector.swift  Finds click targets: native AX walk + web-view search, off the main thread
 
   Hints/                        Pure Swift click-hint logic — no AppKit/AX, unit-tested
@@ -111,7 +112,7 @@ Sources/Spearo/
 Tests/SpearoTests/
   VimEngineTests.swift          Engine behaviour via a harness that plays the host app
   SpearoSlotTests.swift         App-path resolution for slots
-  HintTests.swift               Hint labels, matching, role kinds, target filter
+  HintTests.swift               Hint labels, matching, WebView2 retries, role kinds, target filter
 docs/                           Deeper docs for agents (vim mode, click hints, signing/permissions)
 ```
 

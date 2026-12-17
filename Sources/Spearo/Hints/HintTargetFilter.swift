@@ -6,6 +6,8 @@ enum HintElementKind: Equatable {
     case control
     /// A native table/outline row: gets a label, and buttons inside it get their own.
     case row
+    /// A web tree item: gets a label and can contain other tree items or controls.
+    case outlineRow
     /// Gets a label only if it reports the AXPress action (web elements with click handlers,
     /// SwiftUI tap gestures). Its children are searched too.
     case pressable
@@ -33,12 +35,14 @@ enum HintRoles {
         "AXGroup", "AXImage", "AXStaticText", "AXCell", "AXRow", "AXHeading", "AXListItem", "AXUnknown",
     ]
 
-    static func kind(role: String, inWebArea: Bool, inNativeRow: Bool) -> HintElementKind {
+    static func kind(role: String, subrole: String? = nil, inWebArea: Bool, inNativeRow: Bool) -> HintElementKind {
         if inNativeRow { return rowControls.contains(role) ? .control : .other }
         if controls.contains(role) { return .control }
-        // Rows of native tables and outlines are selectable; rows of web tables usually aren't, and
-        // the ones that are (data grids with click handlers) report AXPress.
-        if role == "AXRow" && !inWebArea { return .row }
+        if role == "AXRow" {
+            if !inWebArea { return .row }
+            // Chromium maps ARIA treeitems to outline rows, even when AXPress isn't exposed.
+            if subrole == "AXOutlineRow" { return .outlineRow }
+        }
         if pressCandidates.contains(role) { return .pressable }
         return .other
     }
@@ -60,9 +64,9 @@ struct HintTargetFilter {
         !frame.isNull && frame.width >= minimumSize && frame.height >= minimumSize
     }
 
-    /// Controls get a label unless one is already at the same spot (a button wrapped in a link, say).
+    /// Controls get a label unless one already clicks the same spot (a button wrapped in a link, say).
     mutating func acceptControl(_ frame: CGRect) -> Bool {
-        guard Self.isUsable(frame), !accepted.contains(where: { Self.nearlyEqual($0, frame) }) else { return false }
+        guard Self.isUsable(frame), !accepted.contains(where: { Self.sameClickTarget($0, frame) }) else { return false }
         accepted.append(frame)
         return true
     }
@@ -72,7 +76,7 @@ struct HintTargetFilter {
     /// label (or inside a page-level handler) is skipped.
     func shouldConsiderPressable(_ frame: CGRect) -> Bool {
         Self.isUsable(frame)
-            && !accepted.contains { Self.encloses($0, frame) }
+            && !accepted.contains { Self.encloses($0, frame) || Self.sameClickTarget($0, frame) }
             && !suppressors.contains { Self.encloses($0, frame) }
     }
 
@@ -92,8 +96,21 @@ struct HintTargetFilter {
         outer.insetBy(dx: -1, dy: -1).contains(inner)
     }
 
-    static func nearlyEqual(_ a: CGRect, _ b: CGRect, tolerance: CGFloat = 3) -> Bool {
-        abs(a.minX - b.minX) <= tolerance && abs(a.minY - b.minY) <= tolerance
-            && abs(a.maxX - b.maxX) <= tolerance && abs(a.maxY - b.maxY) <= tolerance
+    private static func sameClickTarget(_ a: CGRect, _ b: CGRect) -> Bool {
+        let tolerance: CGFloat = 3
+        if abs(a.minX - b.minX) <= tolerance && abs(a.minY - b.minY) <= tolerance
+            && abs(a.maxX - b.maxX) <= tolerance && abs(a.maxY - b.maxY) <= tolerance {
+            return true
+        }
+
+        let aCenter = CGPoint(x: a.midX, y: a.midY)
+        let bCenter = CGPoint(x: b.midX, y: b.midY)
+        // Containment alone would discard real child controls, like a menu button at the end of a row.
+        guard a.contains(bCenter), b.contains(aCenter) else { return false }
+        if abs(aCenter.x - bCenter.x) <= tolerance && abs(aCenter.y - bCenter.y) <= tolerance {
+            return true
+        }
+        let overlap = a.intersection(b)
+        return overlap.width * overlap.height >= 0.85 * max(a.width * a.height, b.width * b.height)
     }
 }

@@ -14,7 +14,7 @@ Click hints are Spearo's take on [Homerow](https://www.homerow.app/) (whose open
 
 1. The Carbon hotkey (`"clickHints"` in `AppDelegate`) calls `HintModeController.toggle()`.
 2. `activate()` checks `AXIsProcessTrusted()` (shows a notice and the system prompt if not), enables the event tap, sets `isActive`, and starts collection on `queue`. Keys typed before the labels appear are buffered and replayed.
-3. For Chromium-based apps and Firefox, the first activation per pid calls `AXText.enableWebAccessibility` and waits 0.25 s. If that first collection then finds a web view but no targets in it, it waits 0.4 s and collects again, because the browser builds the tree asynchronously.
+3. For Chromium-based browsers, Electron apps, and Firefox, the first activation per pid calls `AXText.enableWebAccessibility` and waits 0.25 s. If that first collection then finds a web view but no targets in it, it waits 0.4 s and collects again, because the browser builds the tree asynchronously. Microsoft Teams uses the WebView2 wake-up below instead.
 4. `ClickableElementCollector.collect` returns `[HintTarget]` (element, visible frame, clip rect). `HintLabels.generate` assigns labels, and `HintOverlay` draws them.
 5. Each key goes through `HintMatcher`. When a label is complete, labels are hidden, the tap is released, and the element is clicked.
 
@@ -22,26 +22,30 @@ Click hints are Spearo's take on [Homerow](https://www.homerow.app/) (whose open
 
 **Roots, in order:** open menus (the `AXMenu` child of a menu bar item with `AXSelected`, or an `AXMenu` child of the app for context menus), then non-standard windows (panels, popovers, dialogs: any `AXWindows` entry whose subrole isn't `AXStandardWindow`), then the focused window (or main window), then the top-level menu bar items. The menu bar is skipped when the focused window is `AXFullScreen`. Menu bar items are never descended into, because their menus are in the tree even while closed. A root that yielded at least one target becomes an *occluder*: later elements whose centre lies inside it are skipped. Only roots with targets count, so an invisible helper window can't hide the whole app.
 
-**Native walk:** depth-first, with one `AXUIElementCopyMultipleAttributeValues` call (role, position, size, enabled) per element and a second call for children when descending.
+**Native walk:** depth-first, with one `AXUIElementCopyMultipleAttributeValues` call (role, subrole, position, size, enabled) per element and a second call for children when descending.
 - A subtree whose frame is entirely outside the current clip is skipped. The clip starts as window ∩ screens and narrows at every `AXScrollArea` and `AXWebArea`. Elements without a frame are always descended into.
 - Tables and outlines use `AXVisibleRows` (plus `AXHeader`), and native lists use `AXVisibleChildren`. Otherwise a 10,000-row outline costs 10,000 round trips.
 - The budget is `HintModeController.collectionBudget` (1.5 s). After that, collection stops and shows what it has (`timed out` in the log). AX calls use the 0.25 s global messaging timeout set by `VimModeController.start()`.
 
 **Web views (`AXWebArea`):** one call to the parameterized attribute `AXUIElementsForSearchPredicate` with `AXSearchKey: AXAnyTypeSearchKey`, `AXVisibleOnly: true`, `AXDirection: AXDirectionNext`, `AXResultsLimit: 3000`. This is the search VoiceOver's rotor uses. WebKit (Safari, every `WKWebView`) and Chromium (Chrome, Edge, Brave, Arc, Electron apps) both implement it. The browser does the traversal and the off-screen test in-process, and returns visible elements in document order. Each result then costs one multi-attribute fetch, plus an action check for pressable roles. The call gets a 2 s messaging timeout on the web area element. Iframes come back as nested `AXWebArea` results, which are searched in turn (up to 3 levels). If the search errors or returns nothing, the web area is walked like native UI instead (`search failed` in the log).
 
+**Microsoft Teams (`com.microsoft.teams2`):** Teams hosts WebView2 in a separate bundle, so the main app doesn't match the Chromium framework check. If a collection finds no web targets and hasn't timed out, Spearo requests both `AXManualAccessibility` and `AXEnhancedUserInterface` on the main Teams app. The setters can [report errors and still wake the tree](https://github.com/vmlrodrigues/CoughButton/blob/main/FINDINGS.md#six-gotchas). Spearo retries after 0.25 s, then after another 0.4 s if needed, even if the first walk found only the native window and no `AXWebArea`. Each activation checks again because the web tree can be missing without the app PID changing.
+
 **What gets a label** (`HintRoles.kind`, `HintTargetFilter`):
 | Kind | Roles | Rule |
 | --- | --- | --- |
 | control | button, link, checkbox, radio (includes tabs), pop-up/menu button, menu (bar) item, disclosure triangle, text field/area, combo box, slider, incrementor, colour well, date/time field, Dock item | Labelled if enabled. Children not searched. |
 | row | `AXRow` outside web views | Labelled. Inside it, only real buttons (`HintRoles.rowControls`) get their own label; text cells are covered by the row. |
-| pressable | `AXGroup`, `AXImage`, `AXStaticText`, `AXCell`, web `AXRow`, `AXHeading`, … | Labelled only if `AXUIElementCopyActionNames` includes `AXPress` (web elements with their own click handler, SwiftUI tap gestures). |
+| outline row | web `AXRow` with subrole `AXOutlineRow` | Labelled if enabled, even without `AXPress`. Chromium maps ARIA tree items (such as Teams conversations) to this role/subrole. Nested rows and controls can get their own labels. |
+| pressable | `AXGroup`, `AXImage`, `AXStaticText`, `AXCell`, ordinary web `AXRow`, `AXHeading`, … | Labelled only if `AXUIElementCopyActionNames` includes `AXPress` (web elements with their own click handler, SwiftUI tap gestures). |
 
 Filter rules, applied in tree order:
 - Frames are clipped to what's visible, and anything under 4×4 pt is dropped.
-- A control at nearly the same frame (±3 pt) as an existing label is dropped: a button wrapped in a link, say.
+- The same Accessibility element is labelled only once, even if a nested web view search returns it with a different clip.
+- Different elements can represent the same control, such as a button inside a link. The first target wins if all frame edges are within 3 pt, or if both frames contain both click centres and either the centres are within 3 pt on each axis or the frames overlap by at least 85% of the larger one. The same test applies to `AXPress` candidates before their actions are fetched.
 - **Inherited AXPress:** WebKit reports `AXPress` on *every descendant* of an element with a click listener (`AccessibilityNodeObject::mouseButtonListener` walks up the ancestors). Chromium distinguishes its own handlers (`kClick`) from `kClickAncestor`. So a pressable element inside an already-labelled element is skipped, and its actions aren't even fetched.
 - **Page-level handlers:** React and similar frameworks attach their listeners to the root element. A pressable element covering more than 40% of its web view (or window) gets no label but still suppresses pressables inside it. Without this rule, Safari would label every text run of a React app.
-- Controls are never suppressed by containment, so links inside a clickable card keep their labels.
+- Containment alone does not suppress controls, so links inside a clickable card and menu buttons at the edge of a chat row keep their labels.
 
 ## Labels and keys
 
@@ -86,12 +90,12 @@ Each label is a `HintLabelView`: its letters on a capsule of glass (a circle for
 | Log line | Meaning |
 | --- | --- |
 | `Click hints in <bundle>: N targets (visited V, action checks A, web areas W (search failed F, T targets), X ms[, timed out])` | One activation. `search failed` > 0 means web views were walked instead of searched, which is slower and may miss things. `timed out` means the 1.5 s budget ran out. |
-| `Enabled web accessibility in <bundle>: …` | First activation in a Chromium/Firefox app, with AX error codes (see [vim-mode.md](vim-mode.md#app-specific-behaviour)) |
+| `Requested web accessibility in <bundle>: …` | Chromium/Firefox startup or a Teams activation that found no web targets. Check the subsequent target counts; an AX error here doesn't necessarily mean the tree stayed empty. |
 | `Click hint: <cmd-|double-|right-click|move> at x,y` | What was clicked, in global top-left coordinates |
 | `Click hints need Accessibility permission` | Not trusted; see [signing-and-permissions.md](signing-and-permissions.md) |
 | `Click hints: couldn't create the event tap` | `CGEvent.tapCreate` failed despite trust (stale approval: reset it) |
 
-If an app gets too few labels, look at its tree with Accessibility Inspector (Xcode → Open Developer Tool). Check whether the missing element's role is in `HintRoles` and whether it reports `AXPress`.
+If an app gets too few labels, look at its tree with Accessibility Inspector (Xcode → Open Developer Tool). Check whether the missing element's role is in `HintRoles` and whether it reports `AXPress`. In Teams, `web areas 0` with only window buttons and menu items means Spearo didn't reach the WebView2 tree. Test Teams with Accessibility Inspector closed: the inspector can wake the tree itself.
 
 ## Known limitations
 
