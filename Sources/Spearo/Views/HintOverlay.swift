@@ -17,18 +17,15 @@ final class HintOverlay {
         hideMessageWork?.cancel()
         preparePanels()
         for (panel, view) in panels {
-            view.hints = hints
-            view.typed = ""
             view.message = nil
-            view.needsDisplay = true
+            view.setHints(hints)
             panel.orderFrontRegardless()
         }
     }
 
     func update(typed: String) {
         for (_, view) in panels {
-            view.typed = typed
-            view.needsDisplay = true
+            view.setTyped(typed)
         }
     }
 
@@ -38,9 +35,8 @@ final class HintOverlay {
         preparePanels()
         let mouse = NSEvent.mouseLocation
         for (panel, view) in panels {
-            view.hints = []
+            view.setHints([])
             view.message = NSMouseInRect(mouse, panel.frame, false) ? text : nil
-            view.needsDisplay = true
             panel.orderFrontRegardless()
         }
         let work = DispatchWorkItem { [weak self] in self?.hide() }
@@ -53,7 +49,7 @@ final class HintOverlay {
         hideMessageWork = nil
         for (panel, view) in panels {
             panel.orderOut(nil)
-            view.hints = []
+            view.setHints([])
             view.message = nil
         }
     }
@@ -108,57 +104,65 @@ final class HintOverlay {
 }
 
 final class HintOverlayView: NSView {
-    var hints: [OverlayHint] = []
-    var typed = ""
-    var message: String?
+    var message: String? { didSet { needsDisplay = true } }
     /// The Accessibility coordinates of this view's top-left corner.
     var axOrigin = CGPoint.zero
+
+    private let labelLayer = FlippedView()
+    private var labelViews: [HintLabelView] = []
 
     // Flipped, so view coordinates are Accessibility coordinates shifted by `axOrigin`.
     override var isFlipped: Bool { true }
 
-    private static let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .bold)
-    private static let fill = NSColor(srgbRed: 1, green: 0.85, blue: 0.3, alpha: 1)
-    private static let border = NSColor(srgbRed: 0.6, green: 0.46, blue: 0.06, alpha: 1)
-    private static let textColor = NSColor.black
-    private static let typedColor = NSColor(srgbRed: 0.45, green: 0.35, blue: 0.05, alpha: 0.6)
-
-    override func draw(_ dirtyRect: NSRect) {
-        for hint in hints where hint.label.hasPrefix(typed) {
-            drawLabel(hint, in: dirtyRect)
-        }
-        if let message {
-            drawMessage(message)
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        labelLayer.frame = bounds
+        labelLayer.autoresizingMask = [.width, .height]
+        if #available(macOS 26.0, *) {
+            // Renders all the labels' glass in one pass instead of one per label.
+            let container = NSGlassEffectContainerView(frame: bounds)
+            container.autoresizingMask = [.width, .height]
+            container.contentView = labelLayer
+            addSubview(container)
+        } else {
+            addSubview(labelLayer)
         }
     }
 
-    private func drawLabel(_ hint: OverlayHint, in dirtyRect: NSRect) {
-        let target = hint.frame.offsetBy(dx: -axOrigin.x, dy: -axOrigin.y)
-        // Each label is drawn on the screen holding the middle of its element.
-        guard bounds.contains(CGPoint(x: target.midX, y: target.midY)) else { return }
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
 
-        let text = NSMutableAttributedString(
-            string: hint.label.uppercased(),
-            attributes: [.font: Self.font, .foregroundColor: Self.textColor]
-        )
-        let typedLength = min(typed.utf16.count, text.length)
-        text.addAttribute(.foregroundColor, value: Self.typedColor, range: NSRange(location: 0, length: typedLength))
+    func setHints(_ hints: [OverlayHint]) {
+        labelViews.forEach { $0.removeFromSuperview() }
+        labelViews = []
+        for hint in hints {
+            let target = hint.frame.offsetBy(dx: -axOrigin.x, dy: -axOrigin.y)
+            // Each label is shown on the screen holding the middle of its element.
+            guard bounds.contains(CGPoint(x: target.midX, y: target.midY)) else { continue }
 
-        let textSize = text.size()
-        let size = CGSize(width: ceil(textSize.width) + 8, height: ceil(textSize.height) + 2)
-        var origin = CGPoint(x: target.midX - size.width / 2, y: target.midY - size.height / 2)
-        origin.x = min(max(origin.x, bounds.minX + 1), bounds.maxX - size.width - 1)
-        origin.y = min(max(origin.y, bounds.minY + 1), bounds.maxY - size.height - 1)
-        let rect = CGRect(origin: origin, size: size)
-        guard rect.intersects(dirtyRect) else { return }
+            let size = HintLabelView.size(for: hint.label)
+            var origin = CGPoint(x: target.midX - size.width / 2, y: target.midY - size.height / 2)
+            origin.x = min(max(origin.x, bounds.minX + 1), bounds.maxX - size.width - 1)
+            origin.y = min(max(origin.y, bounds.minY + 1), bounds.maxY - size.height - 1)
+            let view = HintLabelView(label: hint.label, frame: CGRect(origin: origin, size: size).integral)
+            labelLayer.addSubview(view)
+            labelViews.append(view)
+        }
+    }
 
-        let path = NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3)
-        Self.fill.setFill()
-        path.fill()
-        Self.border.setStroke()
-        path.lineWidth = 1
-        path.stroke()
-        text.draw(at: CGPoint(x: rect.minX + 4, y: rect.minY + 1))
+    /// Hides labels that don't start with `typed` and dims the typed part of the rest.
+    func setTyped(_ typed: String) {
+        for view in labelViews {
+            view.isHidden = !view.label.hasPrefix(typed)
+            view.typedLength = typed.utf16.count
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if let message {
+            drawMessage(message)
+        }
     }
 
     private func drawMessage(_ message: String) {
@@ -172,5 +176,109 @@ final class HintOverlayView: NSView {
         NSColor(white: 0.1, alpha: 0.85).setFill()
         NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8).fill()
         text.draw(at: CGPoint(x: rect.minX + 14, y: rect.minY + 8))
+    }
+}
+
+private final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// One hint label: its letters on a capsule of glass. That's Liquid Glass (`NSGlassEffectView`)
+/// on macOS 26 and later, and a translucent blur, the nearest equivalent, before that.
+final class HintLabelView: NSView {
+    let label: String
+    var typedLength = 0 {
+        didSet { if typedLength != oldValue { text.typedLength = typedLength } }
+    }
+
+    private let text: HintLabelText
+
+    static let font: NSFont = {
+        let base = NSFont.systemFont(ofSize: 12, weight: .bold)
+        return base.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 12) } ?? base
+    }()
+    private static let height: CGFloat = 20
+    private static let horizontalPadding: CGFloat = 7
+
+    /// Wide enough for the label's letters; a single letter gets a circle.
+    static func size(for label: String) -> CGSize {
+        let textWidth = (label.uppercased() as NSString).size(withAttributes: [.font: font]).width
+        return CGSize(width: max(ceil(textWidth) + 2 * horizontalPadding, height), height: height)
+    }
+
+    init(label: String, frame: CGRect) {
+        self.label = label
+        text = HintLabelText(label: label)
+        super.init(frame: frame)
+        text.frame = bounds
+        text.autoresizingMask = [.width, .height]
+
+        let background: NSView
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView(frame: bounds)
+            glass.cornerRadius = Self.height / 2
+            glass.contentView = text
+            background = glass
+        } else {
+            let blur = NSVisualEffectView(frame: bounds)
+            blur.material = .popover
+            blur.blendingMode = .behindWindow
+            // Spearo is never the active app while labels are up, and an inactive blur is flat grey.
+            blur.state = .active
+            blur.maskImage = Self.capsuleMask
+            blur.addSubview(text)
+            background = blur
+        }
+        background.autoresizingMask = [.width, .height]
+        addSubview(background)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    /// A stretchable capsule for `NSVisualEffectView.maskImage`, which (unlike a layer corner
+    /// radius) also clips a behind-window blur.
+    private static let capsuleMask: NSImage = {
+        let radius = height / 2
+        let image = NSImage(size: CGSize(width: height, height: height), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+        image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+        image.resizingMode = .stretch
+        return image
+    }()
+}
+
+/// Draws a label's letters, with the typed prefix dimmed. Semantic colours follow the glass's
+/// appearance (dark text on light glass, light on dark).
+private final class HintLabelText: NSView {
+    let label: String
+    var typedLength = 0 { didSet { needsDisplay = true } }
+
+    init(label: String) {
+        self.label = label
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let font = HintLabelView.font
+        let text = NSMutableAttributedString(
+            string: label.uppercased(),
+            attributes: [.font: font, .foregroundColor: NSColor.labelColor]
+        )
+        let typed = min(typedLength, text.length)
+        text.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: NSRange(location: 0, length: typed))
+        // Centre the capitals, not the line box (which includes descender space). Unflipped, so
+        // the draw point is the bottom of the line box, `descender` (negative) below the baseline.
+        let width = text.size().width
+        let baseline = (bounds.midY - font.capHeight / 2).rounded()
+        text.draw(at: CGPoint(x: bounds.midX - width / 2, y: baseline + font.descender))
     }
 }

@@ -105,7 +105,7 @@ Sources/Spearo/
     SettingsWindowController.swift  Window hosting SettingsView (opened from the menu)
     HotkeyRecorderButton.swift  Click-to-record shortcut/modifier control
     VimModeIndicator.swift      Floating mode badge panel
-    HintOverlay.swift           Per-screen click-through panels that draw the hint labels
+    HintOverlay.swift           Per-screen click-through panels showing the hint labels (glass capsules)
 
 Tests/SpearoTests/
   VimEngineTests.swift          Engine behaviour via a harness that plays the host app
